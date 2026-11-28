@@ -83,7 +83,7 @@ with tempfile.TemporaryDirectory() as tmp:
    key=(argv[1],argv[argv.index("table")+1])
    if "show" in argv:out="unreachable default" if key in tables else ""
    elif "replace" in argv:tables.add(key)
-  elif argv[:3]==["ip","-j","-6"]:out="[]"
+  elif argv[:2]==["ip","-j"]:out="[]"
   return type("R",(),{"stdout":out,"stderr":"","returncode":rc})()
  rx.command=command
  def rule(af,pref,args,known):

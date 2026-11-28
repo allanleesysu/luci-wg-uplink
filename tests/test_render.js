@@ -73,9 +73,14 @@ async function run(source,data) {
   assert(!peers.some(p=>p.pinned)||text(root).includes('Actively pinned'),'Active pin status missing');
   assert(!peers.some(p=>!p.inbound)||text(root).includes('Excluded: locally initiated'),'Outbound exclusion missing');
   button(root,'Configure receiver').attrs.click();
+  const receiverField=walk(modal).find(x=>x.tag==='div'&&x.attrs.class==='cbi-value'&&text(x.children[0])==='Receiver mark mask');
+  assert(receiverField,'Receiver mark mask control missing');
+  const receiverMask=walk(receiverField).find(x=>x.tag==='input');
+  assert(receiverMask.value===((data.receiver.settings||{}).mark_mask||'0x3f000000'),'Receiver mark mask not loaded');
+  receiverMask.value='0x00fc0000';
   button(modal,'Save & Apply').attrs.click();
   await new Promise(r=>setTimeout(r,0));
-  assert(request.action==='receiver'&&Array.isArray(request.uplinks),'Receiver save not serialized');
+  assert(request.action==='receiver'&&Array.isArray(request.uplinks)&&request.mark_mask==='0x00fc0000','Receiver save not serialized');
  }
  return {interfaces:data.interfaces.length,configurable:config.length,receiver:!!(data.receiver&&data.receiver.installed)};
 }

@@ -4,9 +4,11 @@ import os,sys,json,time,re,subprocess,fcntl,ipaddress,shlex,hashlib,importlib.ut
 from pathlib import Path
 sys.path.insert(0,str(Path(__file__).resolve().parent))
 import wg_sticky_actions as audit
+import wg_sticky_marks as marks
 RUN=Path("/var/run/wg-sticky-receiver")
 BASE=Path(__file__).resolve().parent
 LOCK="/var/lock/wg-sticky-receiver.lock"
+CONFIG=Path("/etc/config/wg_sticky")
 def command(argv,timeout=8,check=False,stdin=None):
  p=subprocess.run([str(x) for x in argv],input=stdin,stdout=subprocess.PIPE,stderr=subprocess.PIPE,text=True,timeout=timeout)
  if check and p.returncode: raise ValueError("Command failed: "+str(argv[0])+" "+p.stderr.strip()[:180])
@@ -125,20 +127,23 @@ def core():
  spec=importlib.util.spec_from_file_location("wg_sticky_core",str(BASE/"wg-sticky-core.py"))
  m=importlib.util.module_from_spec(spec);spec.loader.exec_module(m);return m
 
+def conntrack_text():
+ try:return Path("/proc/net/nf_conntrack").read_text()
+ except OSError:return command(["conntrack","-L","-p","udp"],timeout=3,check=True).stdout
+
 def peer_pins(d):
  ids=readjson(RUN/"receiver-ids.json")
  roles={slot:role for role,slot in ids.items()}
  runtime=readjson(RUN/"receiver.json");active=runtime.get("active",False)
- devs={x["interface"]:x["device"] for x in runtime.get("uplinks",[])}
+ devs={(x["interface"],af):x.get("devices",{}).get(str(af),x["device"]) for x in runtime.get("uplinks",[]) for af in (4,6)}
  flows=[]
- try:text=Path("/proc/net/nf_conntrack").read_text()
- except OSError:
-  p=command(["conntrack","-L","-p","udp"],timeout=3);text=p.stdout
+ text=conntrack_text()
+ field=marks.number(runtime.get("mark_mask",hex(marks.LEGACY_MASK)))
  for line in text.splitlines():
   if not re.search(r"\budp\b",line):continue
   mark=re.search(r"\bmark=(\d+)",line)
   if not mark:continue
-  slot=(int(mark[1])&0x3f000000)>>24
+  slot=marks.decode(int(mark[1]),field)
   if slot not in roles:continue
   src=re.findall(r"\bsrc=(\S+)",line);sport=re.findall(r"\bsport=(\d+)",line);dport=re.findall(r"\bdport=(\d+)",line)
   # Only an original inbound tuple proves a receiver pin. A locally initiated
@@ -164,7 +169,7 @@ def peer_pins(d):
    pin=matches[0] if matches and active and inbound else None
    peers.append({"key":key,"description":conf.get("description",key[:10]),"endpoint":endpoint,"inbound":inbound,
     "pin_enabled":bool(active and inbound),"pinned":bool(pin),"uplink":pin["uplink"] if pin else "",
-    "device":devs.get(pin["uplink"],"") if pin else "",
+    "device":devs.get((pin["uplink"],ipaddress.ip_address(ip).version),"") if pin else "",
     "family":ipaddress.ip_address(ip).version if ip else None,"flows":len(matches) if pin else 0})
   interfaces.append({"interface":interface,"listen_port":listen,"peers":peers})
  return interfaces
@@ -172,10 +177,15 @@ def peer_pins(d):
 def status():
  d=inventory();return {"ok":True,"installed":True,"settings":{
   "enabled":str(d["settings"]["receiver_enabled"]),"uplinks":d["settings"]["receiver_uplinks"],
-  "gateways":d["settings"]["receiver_gateways"],"interval":d["settings"]["interval"]},
+  "gateways":d["settings"]["receiver_gateways"],"interval":d["settings"]["interval"],"mark_mask":hex(marks.mask(d["settings"]))},
   "runtime":readjson(RUN/"receiver.json"),"interfaces":peer_pins(d)}
 def configure(data):
- if not isinstance(data,dict) or set(data)-{"enabled","uplinks","gateways","interval"}:raise ValueError("Unknown receiver setting")
+ with open(LOCK,"w") as lock:
+  fcntl.flock(lock,fcntl.LOCK_EX)
+  return configure_locked(data)
+
+def configure_locked(data):
+ if not isinstance(data,dict) or set(data)-{"enabled","uplinks","gateways","interval","mark_mask"}:raise ValueError("Unknown receiver setting")
  d=inventory();s=d["settings"]
  enabled=str(data.get("enabled",s["receiver_enabled"]))
  if enabled not in ("0","1"):raise ValueError("Invalid enable flag")
@@ -189,14 +199,17 @@ def configure(data):
   role,sep,ip=item.partition("=")
   if not sep or role not in names:raise ValueError("Use interface=IP for gateway overrides")
   ipaddress.ip_address(ip)
- before={"enabled":str(s["receiver_enabled"]),"uplinks":s["receiver_uplinks"],"gateways":s["receiver_gateways"],"interval":int(s["interval"])}
- after={"enabled":enabled,"uplinks":uplinks,"gateways":gateways,"interval":interval}
+ mark_mask=marks.mask(dict(s,receiver_mark_mask=data.get("mark_mask",s.get("receiver_mark_mask",hex(marks.LEGACY_MASK)))))
+ if enabled=="1" or mark_mask!=marks.mask(s):
+  marks.validate(sys.modules[__name__],dict(d,settings=dict(s,receiver_mark_mask=hex(mark_mask))))
+ before={"mark_mask":hex(marks.mask(s)),"enabled":str(s["receiver_enabled"]),"uplinks":s["receiver_uplinks"],"gateways":s["receiver_gateways"],"interval":int(s["interval"])}
+ after={"mark_mask":hex(mark_mask),"enabled":enabled,"uplinks":uplinks,"gateways":gateways,"interval":interval}
  changes=audit.diff(before,after)
  if not changes:return {"ok":True,"message":"Settings unchanged."}
- text="config receiver 'main'\n\toption enabled '"+enabled+"'\n\toption interval '"+str(interval)+"'\n"
+ text="config receiver 'main'\n\toption enabled '"+enabled+"'\n\toption interval '"+str(interval)+"'\n\toption mark_mask '"+hex(mark_mask)+"'\n"
  for k,items in (("uplinks",uplinks),("gateways",gateways)):
   for item in items:text+="\tlist "+k+" "+shlex.quote(item)+"\n"
- conf=Path("/etc/config/wg_sticky");tmp=conf.with_name("wg_sticky.new")
+ conf=CONFIG;tmp=conf.with_name("wg_sticky.new")
  tmp.write_text(text);tmp.chmod(0o600);os.replace(tmp,conf)
  command(["uci","-q","revert","wg_sticky"])
  audit.emit("receiver","change_settings",{"type":"update_settings"},{"changes":changes})
@@ -229,10 +242,10 @@ def main():
   elif action in ("enable","disable"):out=configure({"enabled":"1" if action=="enable" else "0"})
   elif action=="tick":out=tick()
   elif action=="plan":
-   d=inventory();m=core();us=m.discover(sys.modules[__name__],d)
+   d=inventory();m=core();field=marks.validate(sys.modules[__name__],d);us=m.discover(sys.modules[__name__],d)
    for i,u in enumerate(us,1):u["slot"]=i
    ports=[int(x.split()[1]) for x in command(["wg","show","all","listen-port"]).stdout.splitlines() if len(x.split())>1 and int(x.split()[1])>0]
-   print("\n".join(m.build_rules(us,ports,configured_outbound(d),inbound=m.inbound_peers(sys.modules[__name__],d))));return
+   print("\n".join(m.build_rules(us,ports,configured_outbound(d),inbound=m.inbound_peers(sys.modules[__name__],d),mark_mask=field)));return
   elif action=="daemon":
    first=True
    while True:

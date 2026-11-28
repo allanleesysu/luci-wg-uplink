@@ -1,3 +1,4 @@
 config receiver 'main'
 	option enabled '0'
 	option interval '10'
+	option mark_mask '0x00fc0000'

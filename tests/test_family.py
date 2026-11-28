@@ -70,4 +70,12 @@ with tempfile.TemporaryDirectory() as tmp:
  w.atomic(w.RUN/"rules"/"4-504.json",{"args":["from","198.51.100.2","lookup","48008"]})
  w.install_resources([{"af":4,"table":48008,"pref":504,"available":False}],{})
  check((6,504) in removed and (4,504) in removed,"family changes and down paths remove owned stale source rules")
+# Neither native IPv6 nor public IPv4 is a prerequisite for an outbound path.
+for w in modules:
+ w.command=lambda argv,**kw:type("R",(),{"returncode":0,"stdout":"0x3f00" if argv[0]=="uci" else "[]","stderr":""})()
+ for address,gateway in [("100.64.10.2","100.64.10.1"),("192.168.18.7","192.168.18.1")]:
+  private_only={"interfaces":[{"name":"wan","proto":"dhcp"}],"runtime":[{"interface":"wan","up":True,"proto":"dhcp","l3_device":"eth9","ipv4-address":[{"address":address}],"ipv6-address":[],"route":[{"target":"0.0.0.0","mask":0,"nexthop":gateway}]}]}
+  path=w.resource("wan",4,"",private_only)
+  check(path["available"] and path["source"]==address,w.__name__+" IPv4-only NAT/CGNAT source "+address+" remains usable without public IPv4")
+  check(not w.resource("wan",6,"",private_only)["available"],w.__name__+" absent IPv6 is independently unavailable, not an IPv4 failure")
 print("ALL",count,"FAMILY CHECKS PASSED")

@@ -39,11 +39,22 @@ The receiver still runs without the app. It does not use or require that app's s
 - Configuration: /etc/config/wg_sticky
 - RAM state: /var/run/wg-sticky-receiver/
 - Owned nft table: inet wg_uplink_receiver
-- Reserved mark bits: 0x3f000000
+- Receiver mark field: configurable through `receiver/main mark_mask` in `/etc/config/wg_sticky` (LuCI: **Receiver mark mask**). New installations declare `0x00fc0000`; old configurations without this option retain `0x3f000000`.
 - Routing priorities: 201–232
 - Routing tables: starting49002
 
-Other mark bits are preserved. A WG socket already using the reserved bits is rejected. Do not allocate these bits/priorities/tables to another routing system.
+Other mark bits are preserved. The mask must be a nonzero 32-bit integer with at least six bits; uplink slot IDs are deposited into those bits, including sparse/non-contiguous fields. The same encoding is used by nftables, IPv4/IPv6 policy rules and live pin status. Uplink status resolves the device separately for each address family.
+
+Read-only preflight rejects overlaps with configured mwan3/socket-mark fields, existing WG socket marks, and external IPv4/IPv6 RPDB mark masks. Only an exactly matching, recorded receiver-owned rule is excluded. Validation also runs during enabled reconciliation, so SSH edits do not bypass it. A default mask is not universally free: for example `0x40000` conflicts with the new-install field and will be rejected.
+
+To change an existing namespace, first disable the receiver and wait for cleanup. Then let old receiver-marked UDP sessions expire, or remove only the identified sessions during maintenance. Changing a mask with active/partially installed receiver resources or stale pins is rejected; no broad conntrack flush is performed. Then save the mask and re-enable:
+
+    wg-sticky-receiver configure '{"enabled":"0"}'
+    # Wait until status reports inactive and old pinned sessions have expired.
+    wg-sticky-receiver configure '{"mark_mask":"0x00fc0000"}'
+    wg-sticky-receiver enable
+
+The installer preserves existing UCI configuration. The legacy default is retained for existing configurations so an upgrade does not silently reinterpret active connection marks. On routers with DNAT field `0x30000000`, the old receiver field overlaps; choose a free field before enabling the receiver. Routing priorities and table IDs are unchanged by this release.
 
 Each ingress uplink has IPv4/IPv6 return tables with unreachable defaults. Removed uplink slots retain fail-closed handling while enabled and are not reused in the same boot. Conntrack expiry removes old per-flow learning naturally.
 
@@ -71,9 +82,14 @@ Before removing this service, disable it and allow cleanup to finish, then stop/
 From the repository root:
 
     python3 tests/test_receiver.py
+    python3 tests/test_receiver_marks.py
 
 The optional namespace test requires root, network namespaces and kmod-veth:
 
     python3 tests/test_receiver_netns.py
+
+A smaller root-only test needs only disposable network namespaces and loopback, without veth:
+
+    python3 tests/test_receiver_mark_netns.py
 
 Nft syntax and actual live WG peer pins were checked during deployment. The namespace test cannot run on kernels without veth support.

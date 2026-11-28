@@ -10,5 +10,8 @@ c.foreach('network','interface',s=>{
 });
 let s=c.get_all('wg_sticky','main')||{};
 print(sprintf('%J',{interfaces,peers,settings:{
- receiver_enabled:s.enabled||'0',receiver_uplinks:s.uplinks||[],receiver_gateways:s.gateways||[],interval:+(s.interval||10)
+ receiver_mark_mask:s.mark_mask||'0x3f000000',receiver_enabled:s.enabled||'0',receiver_uplinks:s.uplinks||[],receiver_gateways:s.gateways||[],interval:+(s.interval||10)
+},foreign_mark_masks:{
+ mwan3:c.get('mwan3','globals','mmx_mask')||null,
+ wg_uplink:c.get('wg_uplink','main','socket_mark_mask')||(c.get_all('wg_uplink','main')?'0x800000ff':null)
 }}));

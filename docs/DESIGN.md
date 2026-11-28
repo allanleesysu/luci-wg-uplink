@@ -45,10 +45,12 @@ The owned endpoint rules at priorities 301–332 precede normal mwan3 member rul
 
 ## Receiver routing ownership
 
-- Reserved ct/meta mark bits:0x3f000000; all other bits are retained.
+- Configurable ct/meta mark field: receiver/main mark_mask. New configurations declare 0x00fc0000; absent options preserve legacy 0x3f000000. All other bits are retained.
 - RPDB priorities:201–232.
 - Return tables:49002–49065.
 - nftables table: inet wg_uplink_receiver.
+
+Slot IDs are deposited into the configured mask, rather than shifted into a fixed byte. Encoding, policy-rule matching, nftables restoration and status decoding use the same helper. Mask changes require disabled/cleaned routing resources and no remaining old pinned sessions. Read-only preflight checks configured mwan3/socket masks and external RPDB masks in both families before UCI writes or reconciliation mutations. No mask is universally available.
 
 An INPUT hook marks inbound local WG flows according to ingress uplink. A route OUTPUT hook restores those reserved bits, causing Linux to reroute the local reply. Per-flow conntrack state avoids remote-IP-only rules that break when peers share a NAT address.
 

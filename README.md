@@ -25,6 +25,8 @@ The counterpart is assumed to have one uplink, or to already implement sticky re
 
 New policies default to ping only: fail at 100% loss and recover below 100% loss. TCP and DNS can be enabled independently. Generic TCP defaults to port443; iperf3 commonly uses5201. Migrated settings are preserved.
 
+Outbound selection works on IPv4-only uplinks with private RFC1918 or CGNAT addresses; it does not require public IPv4, IPv6, inbound port forwards, UPnP, or the proposed coordinator. An absent IP family is unavailable independently of the usable family. The remote endpoint must still be reachable through the selected path. WG virtual-client addresses and mwan3/PBR remain independent features.
+
 ## Usage
 
 1. Open Network → WG Uplink, then Configure on a peer with a saved endpoint.
@@ -105,6 +107,8 @@ The receiver learns incoming WG UDP flows in the kernel and routes replies throu
 - Receiving router: install only [receiver/](receiver/README.md), with no LuCI dependency.
 - Router doing both: install both and manage the independent receiver through the Receiver tab.
 
+The Receiver configuration also exposes **Receiver mark mask**, independently of the outbound socket mark settings. New installations reserve `0x00fc0000`; existing configurations without an explicit mask retain the legacy `0x3f000000`. The field is checked against existing IPv4/IPv6 rules and known mwan3/socket allocations. Disable learning and drain old pins before changing it; active namespace changes are rejected. See [receiver migration and allocation details](receiver/README.md).
+
 ## Installation
 
 ### OpenWrt package build
@@ -182,6 +186,7 @@ Backend tests without real network changes:
 Additional routing and receiver tests:
 
     python3 tests/test_receiver.py
+    python3 tests/test_receiver_marks.py
     python3 tests/test_probe_routes.py
     python3 tests/test_family.py
     python3 tests/test_mwan3.py

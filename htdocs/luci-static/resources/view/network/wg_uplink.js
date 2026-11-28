@@ -194,10 +194,10 @@ function renderCards(data,refresh){
 function editReceiver(data,refresh){
  var info=data.receiver||{},settings=info.settings||{};
  var enabled=checkbox(settings.enabled||'0'),uplinks=textarea(settings.uplinks||[]),
-  gateways=textarea(settings.gateways||[]),interval=input(settings.interval||10,'number');
+  gateways=textarea(settings.gateways||[]),interval=input(settings.interval||10,'number'),markMask=input(settings.mark_mask||'0x3f000000');
  var save=E('button',{'class':'btn cbi-button-positive',click:function(){
   save.disabled=true;
-  savePolicy(JSON.stringify({action:'receiver',enabled:enabled.checked?'1':'0',uplinks:lines(uplinks.value),gateways:lines(gateways.value),interval:interval.value}))
+  savePolicy(JSON.stringify({action:'receiver',enabled:enabled.checked?'1':'0',uplinks:lines(uplinks.value),gateways:lines(gateways.value),interval:interval.value,mark_mask:markMask.value}))
    .then(success).then(function(){ui.hideModal();return refresh();}).catch(notify).finally(function(){save.disabled=false;});
  }},_('Save & Apply'));
  ui.showModal(_('Receiver sticky replies'),[
@@ -205,6 +205,7 @@ function editReceiver(data,refresh){
   row(_('Enable receiver learning'),enabled),
   row(_('Upstream interfaces'),uplinks,_('Blank auto-detects upstream interfaces with a native address and gateway. Available: ')+(data.uplinks||[]).map(function(x){return x.name;}).join(', ')),
   row(_('Gateway overrides'),gateways,_('Optional interface=IP entries, one per line, for static uplinks without a default gateway.')),
+  row(_('Receiver mark mask'),markMask,_('Reserve at least six bits, separate from socket marks, mwan3 and other routing rules. Disable receiver and let old pins expire before changing an active namespace.')),
   row(_('Discovery refresh (seconds)'),interval,_('Learning happens in the kernel per packet; this interval refreshes interfaces and WG listen ports.')),
   E('div',{'class':'right'},[E('button',{'class':'btn',click:ui.hideModal},_('Cancel')),' ',save])
  ]);
@@ -221,6 +222,7 @@ function renderReceiver(data,refresh){
   E('p',{},_('For incoming WG connections only. Outbound selection can remain disabled on this router.')),
   E('button',{'class':'btn',click:function(){editReceiver(data,refresh);}},_('Configure receiver')),
   E('p',{},active?_('Receiver enabled'):_('Receiver inactive')),
+  E('p',{},_('Receiver mark mask')+': '+(runtime.mark_mask||(info.settings||{}).mark_mask||'0x3f000000')),
   runtime.error||info.error?E('p',{style:'color:#b00'},runtime.error||info.error):'',
   E('p',{},_('Discovered uplinks')+': '+(runtime.uplinks||[]).map(function(x){return x.interface+' / '+x.device;}).join(', ')),
   E('div',{},(info.interfaces||[]).map(function(wg){

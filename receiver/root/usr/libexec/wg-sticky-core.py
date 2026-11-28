@@ -1,7 +1,9 @@
 """Optional receiver-only WireGuard sticky replies using per-flow conntrack marks."""
-import json,re,ipaddress,hashlib
-MASK=0x3f000000
-KEEP=0xc0ffffff
+import json,re,ipaddress,hashlib,sys
+from pathlib import Path
+sys.path.insert(0,str(Path(__file__).resolve().parent))
+import wg_sticky_marks as marks
+MASK=marks.LEGACY_MASK  # Compatibility constant; runtime operations use configured masks.
 TABLE="wg_uplink_receiver"
 def overrides(settings,policies):
  out={}
@@ -25,8 +27,10 @@ def discover(w,d):
   dev=available[0]["device"]
   if dev not in bydevice:bydevice[dev]={"role":role,"device":dev,"paths":paths}
  return list(bydevice.values())
-def build_rules(uplinks,ports,states,slots=None,inbound=()):
+def build_rules(uplinks,ports,states,slots=None,inbound=(),mark_mask=MASK):
  """Local-input learning only. Never accepts traffic or opens firewall ports."""
+ mark_mask=marks.mask({"receiver_mark_mask":mark_mask})
+ keep=0xffffffff ^ mark_mask
  lines=["add table inet "+TABLE,
   "add chain inet "+TABLE+" input { type filter hook input priority -140; policy accept; }",
   "add chain inet "+TABLE+" output { type route hook output priority -140; policy accept; }"]
@@ -46,11 +50,11 @@ def build_rules(uplinks,ports,states,slots=None,inbound=()):
     lines.append("add rule inet "+TABLE+" input "+ip+" saddr "+addr+" udp sport "+str(path["port"])+" udp dport "+str(listen)+" return")
     lines.append("add rule inet "+TABLE+" output "+ip+" daddr "+addr+" udp dport "+str(path["port"])+" udp sport "+str(listen)+" return")
  for uplink in uplinks:
-  mark=int(uplink["slot"])<<24
+  mark=marks.encode(int(uplink["slot"]),mark_mask)
   for path in uplink["paths"]:
    if not path.get("available"):continue
    nf="ipv6" if path["af"]==6 else "ipv4"
-   lines.append("add rule inet "+TABLE+" input meta nfproto "+nf+" iifname "+json.dumps(path["device"])+" udp dport "+portset+" ct direction original ct mark & "+hex(MASK)+" == 0 ct mark set (ct mark & "+hex(KEEP)+") | "+hex(mark))
+   lines.append("add rule inet "+TABLE+" input meta nfproto "+nf+" iifname "+json.dumps(path["device"])+" udp dport "+portset+" ct direction original ct mark & "+hex(mark_mask)+" == 0 ct mark set (ct mark & "+hex(keep)+") | "+hex(mark))
  # A passive receiver must not initiate a fresh flow from an arbitrary local
  # address and make its remote peer roam. Replies to inbound flows remain valid.
  outbound_ports={s.get("listen_port") for s in states if s.get("initialized")}
@@ -63,8 +67,8 @@ def build_rules(uplinks,ports,states,slots=None,inbound=()):
   ip="ip6" if ipaddress.ip_address(peer["address"]).version==6 else "ip"
   lines.append("add rule inet "+TABLE+" output "+ip+" daddr "+peer["address"]+" udp sport "+str(peer["listen"])+" udp dport "+str(peer["port"])+" ct direction original counter drop")
  for slot in (slots if slots is not None else [u["slot"] for u in uplinks]):
-  value=slot<<24
-  lines.append("add rule inet "+TABLE+" output udp sport "+portset+" ct direction reply ct mark & "+hex(MASK)+" == "+hex(value)+" counter meta mark set (meta mark & "+hex(KEEP)+") | "+hex(value))
+  value=marks.encode(slot,mark_mask)
+  lines.append("add rule inet "+TABLE+" output udp sport "+portset+" ct direction reply ct mark & "+hex(mark_mask)+" == "+hex(value)+" counter meta mark set (meta mark & "+hex(keep)+") | "+hex(value))
  return lines
 def inbound_peers(w,d):
  inbound=[]
@@ -91,15 +95,14 @@ def sync(w,d,states):
  owned=w.readjson(w.RUN/"receiver-owned.json")
  if not enabled:
   if owned.get("active") or owned.get("slots"):
-   cleanup(w,owned);w.atomic(w.RUN/"receiver-owned.json",{"active":False,"slots":[],"priorities":[]})
+   cleanup(w,owned)
+   retired=owned.get("retired_namespace") or {"mark_mask":owned.get("mark_mask",hex(MASK)),"slots":owned.get("slots",[]),"ports":owned.get("ports",w.readjson(w.RUN/"receiver.json").get("ports",[]))}
+   w.atomic(w.RUN/"receiver-owned.json",{"active":False,"slots":[],"priorities":[],"mark_mask":owned.get("mark_mask",hex(MASK)),"retired_namespace":retired})
    if hasattr(w,"audit"):w.audit.emit("receiver",getattr(w,"action_trigger","change_settings"),{"type":"disable_receiver"},{"before":w.readjson(w.RUN/"receiver-intent.json"),"after":{"enabled":False}})
    w.atomic(w.RUN/"receiver-intent.json",{"enabled":False})
   out={"enabled":False,"active":False,"uplinks":[],"ports":[]}
   w.atomic(w.RUN/"receiver.json",out);return out
- # Do not overwrite a WG socket mark which already reserves our high bits.
- for line in w.command(["wg","show","all","fwmark"]).stdout.splitlines():
-  a=line.split()
-  if len(a)>1 and a[1]!="off" and int(a[1],0)&MASK:raise ValueError("Receiver sticky mark bits are already used by a WG interface")
+ mark_mask=marks.validate(w,d,owned)
  ports=[]
  for line in w.command(["wg","show","all","listen-port"]).stdout.splitlines():
   a=line.split()
@@ -121,7 +124,7 @@ def sync(w,d,states):
    ids[role]=slot
   uplink["slot"]=ids[role]
  w.atomic(w.RUN/"receiver-ids.json",ids)
- w.atomic(w.RUN/"receiver-owned.json",{"active":owned.get("active",False),"slots":list(ids.values()),"priorities":[200+i for i in ids.values()]})
+ w.atomic(w.RUN/"receiver-owned.json",{"active":owned.get("active",False),"slots":list(ids.values()),"priorities":[200+i for i in ids.values()],"mark_mask":hex(mark_mask),"ports":sorted(set(ports))})
  # Retired slots keep unreachable defaults while enabled, so stale flow
  # marks cannot fall through to another uplink or be reused in this boot.
  resources_changed=False
@@ -145,9 +148,9 @@ def sync(w,d,states):
     if path["gateway"]:route+=["onlink"]
     w.command(route+["metric","10"],check=True)
    else:w.command(["ip","-"+str(af),"route","flush","table",table,"type","unicast"])
-   resources_changed=bool(w.rule(af,pref,["fwmark",hex(slot<<24)+"/"+hex(MASK),"lookup",table],pref in owned.get("priorities",[]))) or resources_changed
+   resources_changed=bool(w.rule(af,pref,["fwmark",hex(marks.encode(slot,mark_mask))+"/"+hex(mark_mask),"lookup",table],pref in owned.get("priorities",[]))) or resources_changed
  inbound=inbound_peers(w,d)
- rules=build_rules(uplinks,ports,states,list(ids.values()),inbound)
+ rules=build_rules(uplinks,ports,states,list(ids.values()),inbound,mark_mask)
  desired=hashlib.sha256("\n".join(rules).encode()).hexdigest()
  cache=w.readjson(w.RUN/"receiver-nft.json")
  current=w.audit.nft_fingerprint(w.command,TABLE)
@@ -157,13 +160,13 @@ def sync(w,d,states):
   w.command(["nft","-c","-f","-"],stdin="\n".join(batch)+"\n",check=True)
   w.command(["nft","-f","-"],stdin="\n".join(batch)+"\n",check=True)
   w.atomic(w.RUN/"receiver-nft.json",{"desired":desired,"actual":w.audit.nft_fingerprint(w.command,TABLE)})
- intent={"enabled":True,"ports":sorted(set(ports)),"rules":desired,"slots":ids,
+ intent={"enabled":True,"mark_mask":hex(mark_mask),"ports":sorted(set(ports)),"rules":desired,"slots":ids,
   "uplinks":[{"interface":u["role"],"paths":w.audit.paths_view(u["paths"])} for u in uplinks],
   "outbound_exclusions":states}
  before=w.readjson(w.RUN/"receiver-intent.json")
  if before!=intent or resources_changed or nft_changed:
   w.audit.emit("receiver",getattr(w,"action_trigger","interface_detail_update_observed"),{"type":"reconcile_receiver_routes_and_firewall"},{"before":before,"after":intent,"restored_missing_resources":resources_changed,"nftables_changed":nft_changed})
  w.atomic(w.RUN/"receiver-intent.json",intent)
- w.atomic(w.RUN/"receiver-owned.json",{"active":True,"slots":list(ids.values()),"priorities":[200+i for i in ids.values()]})
- out={"enabled":True,"active":True,"uplinks":[{"interface":x["role"],"device":x["device"],"families":[p["af"] for p in x["paths"] if p["available"]]} for x in uplinks],"ports":ports,"mark_mask":hex(MASK)}
+ w.atomic(w.RUN/"receiver-owned.json",{"active":True,"slots":list(ids.values()),"priorities":[200+i for i in ids.values()],"mark_mask":hex(mark_mask),"ports":sorted(set(ports))})
+ out={"enabled":True,"active":True,"uplinks":[{"interface":x["role"],"device":x["device"],"devices":{str(p["af"]):p["device"] for p in x["paths"] if p["available"]},"families":[p["af"] for p in x["paths"] if p["available"]]} for x in uplinks],"ports":ports,"mark_mask":hex(mark_mask)}
  w.atomic(w.RUN/"receiver.json",out);return out
