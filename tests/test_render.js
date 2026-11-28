@@ -56,10 +56,15 @@ async function run(source,data) {
   assert(samples.length===2,'Ping sample fields missing from Failover/Recovery');
   const policy=data.interfaces.flatMap(i=>i.peers).find(p=>p.eligible).policy;
   assert(samples[0].value===String(policy.fo_ping_count||5)&&samples[1].value===String(policy.rec_ping_count||5),'Configured ping counts not rendered');
+  const fallbackField=walk(modal).find(x=>x.tag==='div'&&x.attrs.class==='cbi-value'&&text(x.children[0])==='Fallback uplink');
+  const fallbackSelect=walk(fallbackField).find(x=>x.tag==='select');
+  assert(walk(fallbackSelect).some(x=>x.tag==='option'&&x.attrs.value===''&&text(x).includes('preferred uplink only')),'Single-uplink option missing');
+  assert(fallbackSelect.value===String(policy.fallback||''),'Fallback selection changed while rendering');
   samples[0].value='7';samples[1].value='9';
   button(modal,'Save & Apply').attrs.click();
   await new Promise(r=>setTimeout(r,0));
   assert(request&&request.interface&&request.peer_key,'Outbound policy save not serialized');
+  assert(request.fallback===String(policy.fallback||'')&&request.preferred_family===String(policy.preferred_family),'Uplink and family choices not preserved in save');
   assert(request.fo_ping_count==='7'&&request.rec_ping_count==='9','Separate ping counts not serialized');
  }
  if(data.receiver&&data.receiver.installed) {

@@ -91,7 +91,7 @@ function editPeer(peer,data,refresh){
  add(general,'preferred',_('Preferred uplink'),'select',null,uplinks);
  add(general,'preferred_family',_('Preferred protocol'),'select',_('The endpoint must have an address in this family. Select the parent uplink; its IPv4/IPv6 child is resolved automatically.'),[['6','IPv6'],['4','IPv4']]);
  add(general,'preferred_other',_('Allow the other IP family on this uplink'),'flag',_('Only when the preferred family fails the failover policy. Recovery returns to the preferred family automatically.'));
- add(general,'fallback',_('Fallback uplink'),'select',null,uplinks);
+ add(general,'fallback',_('Fallback uplink'),'select',_('Optional. With no second uplink, enable the other IP family on the preferred uplink for IPv6/IPv4 failover.'),[['',_('None — preferred uplink only')]].concat(uplinks));
  add(general,'fallback_family',_('Fallback protocol'),'select',null,[['4','IPv4'],['6','IPv6']]);
  add(general,'fallback_other',_('Allow the other IP family on the fallback uplink'),'flag');
  function policyTab(pre,title){

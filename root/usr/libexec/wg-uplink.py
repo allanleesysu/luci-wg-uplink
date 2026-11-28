@@ -6,7 +6,7 @@ sys.path.insert(0,str(Path(__file__).resolve().parent))
 import wg_uplink_actions as audit
 import wg_uplink_lan as lan_routes
 from types import SimpleNamespace
-VERSION="1.3.1"
+VERSION="1.4.0"
 RUN=Path("/var/run/wg-uplink")
 PERSIST=Path("/etc/wg-uplink")
 DISCOVER="/usr/libexec/wg-uplink-discover.uc"
@@ -68,7 +68,7 @@ def validate(data,d):
  if not peer or not peer["endpoint_host"] or peer["disabled"]:raise ValueError("Only enabled peers with a configured endpoint can be managed")
  names={x["name"] for x in d["interfaces"] if x["proto"]!="wireguard" and x["name"]!="loopback"}
  for k in ("preferred","fallback"):
-  if str(p["enabled"])=="1" and p[k] not in names:raise ValueError("Select a configured "+k+" uplink")
+  if str(p["enabled"])=="1" and not (k=="fallback" and not p[k]) and p[k] not in names:raise ValueError("Select a configured "+k+" uplink")
  if str(p["enabled"])=="1" and p["preferred"]==p["fallback"]:raise ValueError("Preferred and fallback uplinks must differ")
  def root(role):
   visited=set()
@@ -188,6 +188,7 @@ def save_locked(data):
  if p["enabled"]=="1":
   peer=findpeer(p,d)
   for role in ("preferred","fallback"):
+   if not p[role]:continue
    af=int(p[role+"_family"]);host=p["endpoint"+str(af)] or peer["endpoint_host"]
    if not resolve(host,af):raise ValueError(role.capitalize()+" protocol has no endpoint address. Select the other family or set an endpoint alias.")
  used={int(x.get("slot",0)) for x in policies(d)}
@@ -357,6 +358,7 @@ def paths_for(p,peer,d):
  out=[]
  slot=int(p["slot"])
  for group in ("preferred","fallback"):
+  if not p[group]:continue
   fam=int(p[group+"_family"])
   for af in (fam,10-fam):
    idx=(0 if group=="preferred" else 2)+(0 if af==fam else 1)
@@ -548,6 +550,45 @@ def rule(af,pref,args,known):
  command(["ip","-"+str(af),"rule","add","pref",pref]+sig,check=True)
  atomic(cache,{"args":sig})
  return True
+def probe_direct_routes(af,device,rows):
+ """Preserve local/internal direct routes in source-pinned probe tables.
+ Unmarked management replies share the probe source address. Without these
+ routes a side router incorrectly sends same-LAN replies through its gateway.
+ Public connected routes from another provider must not override uplink pinning.
+ """
+ private=[ipaddress.ip_network(x) for x in (("10.0.0.0/8","172.16.0.0/12","192.168.0.0/16") if af==4 else ("fc00::/7",))]
+ result={}
+ for row in sorted(rows,key=lambda r:(r.get("dev")!=device,int(r.get("metric",0)),r.get("dev",""))):
+  dst=row.get("dst","");dev=row.get("dev","")
+  if not dst or dst=="default" or not dev or row.get("gateway") or row.get("via") or row.get("nexthops") or row.get("type","unicast")!="unicast":continue
+  try:net=ipaddress.ip_network(dst,strict=False)
+  except ValueError:continue
+  if net.version!=af or net.prefixlen==0:continue
+  if dev!=device and not any(net.subnet_of(p) for p in private):continue
+  dst=str(net)
+  if dst in result:continue
+  out={"dst":dst,"dev":dev}
+  if row.get("prefsrc"):out["src"]=row["prefsrc"]
+  result[dst]=out
+ return [result[k] for k in sorted(result)]
+
+def install_probe_direct_routes(af,table,x,owned):
+ data=readjson(owned,{"owned":True})
+ rows=json.loads(command(["ip","-j","-"+str(af),"route","show","table","main"],check=True).stdout or "[]")
+ wanted=probe_direct_routes(af,x["device"],rows)
+ desired={r["dst"] for r in wanted}
+ for old in data.get("direct_routes",[]):
+  if old["dst"] not in desired:
+   command(["ip","-"+str(af),"route","del","table",table,old["dst"],"dev",old["dev"]])
+ for row in wanted:
+  args=["ip","-"+str(af),"route","replace","table",table,row["dst"],"dev",row["dev"]]
+  if row.get("src"):args+=["src",row["src"]]
+  command(args,check=True)
+ changed=data.get("direct_routes")!=wanted
+ if changed:
+  data["direct_routes"]=wanted;atomic(owned,data)
+ return changed
+
 def install_resources(paths,s):
  changed=False
  probe_selector="0x0/"+hex(0xffffffff ^ mwan3_mark_mask())
@@ -579,6 +620,7 @@ def install_resources(paths,s):
   route+=["dev",x["device"],"src",x["source"]]
   if x["gateway"]:route+=["onlink"]
   command(route+["metric","10"],check=True)
+  changed=install_probe_direct_routes(af,table,x,owned) or changed
   changed=bool(rule(af,pref,["from",x["source"]+("/128" if af==6 else "/32"),"fwmark",probe_selector,"lookup",table],s.get("initialized",False))) or changed
  return changed
 MARK_DEFAULTS={"socket_mark_base":"0x80000000","socket_mark_mask":"0x800000ff"}

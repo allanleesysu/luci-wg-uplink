@@ -10,7 +10,7 @@ The counterpart is assumed to have one uplink, or to already implement sticky re
 
 ## Features
 
-- Per-peer preferred and fallback logical uplink, with IPv4/IPv6 preference.
+- Per-peer preferred logical uplink and optional second uplink, with IPv4/IPv6 preference.
 - Optional other-family fallback on the same provider, followed by active restoration of the preferred family.
 - Per-peer pings per target per check: **5** by default, independently configurable from1–20 under Failover and Recovery.
 - Separate configurable failover and recovery checks: ping loss thresholds/targets, generic TCP acceptance or iperf3 response, and DNS resolution.
@@ -28,10 +28,14 @@ New policies default to ping only: fail at 100% loss and recover below 100% loss
 ## Usage
 
 1. Open Network → WG Uplink, then Configure on a peer with a saved endpoint.
-2. Enable management and select two different uplinks.
-3. Choose each uplink's preferred IP family.
+2. Enable management and select the preferred uplink. Set Fallback uplink to None for one dual-stack link, or select a different uplink.
+3. Choose each configured uplink's preferred IP family. For single-link IPv6/IPv4 failover, enable Allow the other IP family on this uplink.
 4. Set failover/recovery checks and windows.
 5. Save & Apply.
+
+With one dual-stack link, the candidates are the preferred family and (when allowed) the other family on that same uplink. IPv6 preference therefore gives IPv6 → IPv4 failover and IPv4 → IPv6 recovery; IPv4 preference reverses the order. Existing two-uplink policies retain their candidate order. Leaving the other-family option off keeps that family unavailable for selection.
+
+Source-pinned probe tables retain directly connected routes on their selected device and direct private LAN/WireGuard routes. This keeps local management replies off the upstream gateway. Default routes, gateway-routed prefixes and another provider's public connected prefixes are not copied. Only cached, application-owned direct routes are removed when they disappear.
 
 A reachable preferred family is not replaced by a lower-priority family merely because that family meets a stricter recovery policy sooner. Loss is evaluated against the configured threshold.
 
@@ -175,9 +179,10 @@ Backend tests without real network changes:
 
     python3 tests/test_backend.py root/usr/libexec/wg-uplink.py
 
-Receiver tests:
+Additional routing and receiver tests:
 
     python3 tests/test_receiver.py
+    python3 tests/test_probe_routes.py
     python3 tests/test_family.py
     python3 tests/test_mwan3.py
     python3 tests/test_actions.py

@@ -10,7 +10,7 @@ Both modules can run on the same router. A receiving-only router needs only rece
 
 ## Selection state machine
 
-Candidates are ordered preferred-family, optional other preferred-provider family, fallback-family, optional other fallback-provider family. Both families are probed even if a secondary family is not selectable; this supports distinguishing provider failure from a common remote outage.
+The preferred uplink is required; a distinct fallback uplink is optional. Candidates are ordered preferred-family, optional other preferred-provider family, then (when configured) fallback-family and optional other fallback-provider family. A single dual-stack uplink uses only its preferred/other-family pair and the same failure/recovery windows. Selecting the same uplink twice is still rejected. Both families are probed even if a secondary family is not selectable; this supports distinguishing provider failure from a common remote outage.
 
 Each candidate runs independent source-bound checks. Failover and recovery have independent targets, thresholds and all/any combinations. Defaults require complete ping loss for failure and at least one reply for recovery. A process exit code alone never represents ping loss.
 
@@ -29,7 +29,7 @@ Each WG socket uses its existing fwmark when available. Otherwise the controller
 - Tables:48008–48259, four candidate tables per peer with slot spacing8.
 - nftables table: inet wg_uplink.
 
-Tables contain provider-specific routes and an unreachable default with higher metric, preventing leakage through the ordinary default. Endpoint input/output guards prevent roaming onto another provider or family. Source rules pin health probes.
+Tables contain provider-specific routes and an unreachable default with higher metric, preventing leakage through the ordinary default. Endpoint input/output guards prevent roaming onto another provider or family. Source rules pin health probes. Because unmarked local management replies can share a probe source address, probe tables also retain direct routes from the selected device and directly attached private IPv4/ULA internal networks. They exclude defaults, gateway-routed/nexthop routes, non-unicast routes and public connected prefixes on a different provider. Selected-device routes win duplicate-prefix selection. The per-table ownership cache tracks copied routes for targeted removal when those prefixes disappear; no unrelated table is flushed.
 
 Only resources with ownership recorded in RAM are cleaned up. Initial collisions with other routing rules/tables are errors. Disabling a policy removes its routes/guards and restores the captured original endpoint. On last-policy disable, the original interface fwmark is restored.
 

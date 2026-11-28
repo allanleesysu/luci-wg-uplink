@@ -22,6 +22,8 @@ p=dict(w.DEFAULTS,interface="wg0",peer_key="public",preferred="wan1",fallback="w
 valid={k:v for k,v in p.items() if k not in ("slot","_interval")}
 check(w.validate(valid,d)["preferred"]=="wan1","valid outbound policy")
 invalid(dict(valid,peer_key="inbound"),d,"inbound-only peer cannot be managed")
+check(w.validate(dict(valid,fallback=""),d)["fallback"]=="","single dual-stack uplink accepts no second provider")
+invalid(dict(valid,preferred=""),d,"missing preferred uplink rejected")
 invalid(dict(valid,fallback="wan1"),d,"same uplink rejected")
 invalid(dict(valid,fallback="wan1_6"),d,"same device via alias rejected")
 alias=copy.deepcopy(d)
@@ -90,6 +92,27 @@ checks={"ping":{"loss":33.3,"received":2},"tcp":{"ok":False}}
 check(not w.policy_test(checks,p,"fo"),"partial ping loss plus TCP timeout is not all-check failure")
 check(w.policy_test(checks,p,"rec"),"intermittent loss permits recovery")
 check(not w.policy_test({"ping":{"loss":100,"received":0}},dict(p,rec_tcp="0",rec_ping_loss="100"),"rec"),"no replies never counts as recovered")
+# Single-provider policies produce only the preferred provider's family pair.
+saved_resolve=w.resolve
+w.resolve=lambda host,af:["2001:4860:4860::8888"] if af==6 else ["8.8.8.8"]
+single=dict(p,fallback="")
+single_paths=w.paths_for(single,d["peers"][0],d)
+check([x["id"] for x in single_paths]==["preferred6","preferred4"],"single provider has exactly IPv6 and IPv4 candidates")
+w.resolve=saved_resolve
+single_bad=[path("preferred6",True,False),path("preferred4")]
+s={"selected":"preferred6"}
+for now in (100,160,220,280,340,400):s,t=w.transition(single,s,single_bad,True,now)
+check(t=="preferred4","single provider falls back to IPv4")
+single_good=[path("preferred6"),path("preferred4")]
+s={"selected":"preferred4"}
+for now in (100,160,220,280,340,400):s,t=w.transition(single,s,single_good,True,now)
+check(t=="preferred6","single provider restores IPv6")
+w.resolve=lambda host,af:["2001:4860:4860::8888"] if af==6 else ["8.8.8.8"]
+single4=dict(single,preferred_family="4")
+check([x["id"] for x in w.paths_for(single4,d["peers"][0],d)]==["preferred4","preferred6"],"single provider can prefer IPv4")
+limited=w.paths_for(dict(single,preferred_other="0"),d["peers"][0],d)
+check([x["id"] for x in limited if x["selectable"]]==["preferred6"],"single provider other-family opt-out is retained")
+w.resolve=saved_resolve
 # Route ownership and sticky guard tests.
 with tempfile.TemporaryDirectory() as tmp:
  w.RUN=Path(tmp)
