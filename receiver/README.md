@@ -6,6 +6,20 @@ It automatically discovers local WG listen ports and upstream netifd interfaces 
 
 Learning is in nftables/conntrack, not one tcpdump process per listener. It learns only original inbound flows and restores reply-direction marks. Receiver-only listeners reject fresh locally initiated flows, which otherwise could advertise an unintended source address and cause the remote WG peer to roam. Configured outbound listeners are exempt; known inbound peers on mixed listeners receive tuple-specific guards. Existing incorrectly learned outbound flows must be cleared when migrating.
 
+## Version 1.2.1: quiet route reconciliation
+
+Every cycle checks actual kernel state. Unchanged guard, gateway and default
+routes are left alone; missing or incorrect routes are repaired. Source/gateway
+changes converge before obsolete unicast routes are removed. Unavailable and
+retired uplinks retain their unreachable default, without flushing the table.
+This removes periodic IPv6 route notifications without disabling drift repair or
+changing connection marks, routing tables, or return-path policy.
+
+Regression tests include real IPv4/IPv6 route reconciliation in an isolated
+namespace, source/gateway changes, deleted routes and guards, unavailable paths,
+and gateway-free point-to-point paths. Existing namespace tests verify incoming
+flow marking and same-ingress replies. This release does not add syslog handling.
+
 ## Install on the receiving router
 
     python3 install.py --install --activate

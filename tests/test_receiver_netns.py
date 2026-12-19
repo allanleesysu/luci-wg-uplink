@@ -46,7 +46,8 @@ def main():
    uplinks.append({"slot":slot,"paths":[{"available":True,"af":4,"device":dev}]})
   inside(rx,["nft","-f","-"],"\n".join(core.build_rules(uplinks,[51820],[]))+"\n")
   # A fresh receiver-originated flow must not advertise the wrong local WAN.
-  initiating="import socket;s=socket.socket(socket.AF_INET,socket.SOCK_DGRAM);s.bind(('198.51.100.1',51820));s.sendto(b'rogue',('203.0.113.9',46000))"
+  # Local nft output drops can return EPERM or succeed with silent discard.
+  initiating="import socket;s=socket.socket(socket.AF_INET,socket.SOCK_DGRAM);s.bind(('198.51.100.1',51820));\ntry:s.sendto(b'rogue',('203.0.113.9',46000))\nexcept PermissionError:pass"
   listening="import socket;s=socket.socket(socket.AF_INET,socket.SOCK_DGRAM);s.settimeout(1);s.bind(('203.0.113.9',46000));\ntry:s.recvfrom(64);print('unexpected')\nexcept TimeoutError:print('blocked')"
   listener=subprocess.Popen(["ip","netns","exec",client,sys.executable,"-c",listening],stdout=subprocess.PIPE,stderr=subprocess.PIPE,text=True)
   time.sleep(.2)

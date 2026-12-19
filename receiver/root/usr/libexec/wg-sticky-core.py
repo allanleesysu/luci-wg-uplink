@@ -90,6 +90,58 @@ def cleanup(w,owned):
    table=49000+slot*2+(af==6);cache=w.RUN/"receiver-tables"/(str(af)+"-"+str(table)+".json")
    if cache.exists():
     w.command(["ip","-"+str(af),"route","flush","table",table]);cache.unlink()
+def route_matches(actual, desired):
+ for key, value in desired.items():
+  if key == "flags":
+   if not set(value).issubset(actual.get("flags", [])):return False
+  elif key == "type":
+   if actual.get(key,"unicast") != value:return False
+  elif key == "dst":
+   got=actual.get(key)
+   if got != value:
+    try:
+     if ipaddress.ip_network(got,strict=False) != ipaddress.ip_network(value,strict=False):return False
+    except (ValueError,TypeError):return False
+  elif actual.get(key) != value:return False
+ return True
+
+def reconcile_routes(w, af, table, path, rows):
+ """Read actual state every tick; preserve guards and only mutate drifted routes."""
+ changed=False
+ guard={"type":"unreachable","dst":"default","metric":42760}
+ if not any(route_matches(r,guard) for r in rows):
+  w.command(["ip","-"+str(af),"route","replace","unreachable","default","table",table,"metric","42760"],check=True)
+  changed=True
+ wanted=[]
+ if path:
+  if path["gateway"]:
+   dst=path["gateway"]+("/128" if af==6 else "/32")
+   wanted.append(({"type":"unicast","dst":dst,"dev":path["device"]},
+    [dst,"dev",path["device"],"scope","link"]))
+  desired={"type":"unicast","dst":"default","dev":path["device"],"prefsrc":path["source"],"metric":10}
+  args=["default"]
+  if path["gateway"]:desired.update(gateway=path["gateway"],flags=["onlink"]);args += ["via",path["gateway"]]
+  args += ["dev",path["device"],"src",path["source"]]
+  if path["gateway"]:args += ["onlink"]
+  wanted.append((desired,args+["metric","10"]))
+ for desired,args in wanted:
+  if not any(route_matches(r,desired) for r in rows):
+   w.command(["ip","-"+str(af),"route","replace","table",table]+args,check=True)
+   changed=True
+ # Remove retired gateways/defaults only after replacement succeeded. Never
+ # flush the table: its unreachable default must survive every transition.
+ for row in rows:
+  if row.get("type","unicast") != "unicast":continue
+  if any(route_matches(row,desired) for desired,_ in wanted):continue
+  # A replace has already overwritten a route sharing destination and metric.
+  if any(route_matches(row,{k:desired[k] for k in ("type","dst","metric") if k in desired}) for desired,_ in wanted):continue
+  args=["ip","-"+str(af),"route","del","table",table,row["dst"]]
+  if row.get("gateway"):args += ["via",row["gateway"]]
+  if row.get("dev"):args += ["dev",row["dev"]]
+  if "metric" in row:args += ["metric",str(row["metric"])]
+  w.command(args,check=True);changed=True
+ return changed
+
 def sync(w,d,states):
  settings=d["settings"];enabled=str(settings.get("receiver_enabled","0"))=="1"
  owned=w.readjson(w.RUN/"receiver-owned.json")
@@ -132,22 +184,16 @@ def sync(w,d,states):
   for af in (4,6):
    table=49000+slot*2+(af==6);pref=200+slot
    cache=w.RUN/"receiver-tables"/(str(af)+"-"+str(table)+".json")
-   present=bool(w.command(["ip","-"+str(af),"route","show","table",table]).stdout.strip())
+   result=w.command(["ip","-j","-"+str(af),"route","show","table",table])
+   if result.returncode and "FIB table does not exist" not in result.stderr:raise ValueError(result.stderr)
+   rows=json.loads(result.stdout or "[]")
+   present=bool(rows)
    if not present:resources_changed=True
    if not cache.exists():
     if present:raise ValueError("Receiver routing table is already used")
     w.atomic(cache,{"owned":True})
-   w.command(["ip","-"+str(af),"route","replace","unreachable","default","table",table,"metric","42760"],check=True)
    path=next((p for u in uplinks if u["slot"]==slot for p in u["paths"] if p["af"]==af and p["available"]),None)
-   if path:
-    if path["gateway"]:
-     w.command(["ip","-"+str(af),"route","replace","table",table,path["gateway"]+("/128" if af==6 else "/32"),"dev",path["device"],"scope","link"],check=True)
-    route=["ip","-"+str(af),"route","replace","table",table,"default"]
-    if path["gateway"]:route+=["via",path["gateway"]]
-    route+=["dev",path["device"],"src",path["source"]]
-    if path["gateway"]:route+=["onlink"]
-    w.command(route+["metric","10"],check=True)
-   else:w.command(["ip","-"+str(af),"route","flush","table",table,"type","unicast"])
+   resources_changed=reconcile_routes(w,af,table,path,rows) or resources_changed
    resources_changed=bool(w.rule(af,pref,["fwmark",hex(marks.encode(slot,mark_mask))+"/"+hex(mark_mask),"lookup",table],pref in owned.get("priorities",[]))) or resources_changed
  inbound=inbound_peers(w,d)
  rules=build_rules(uplinks,ports,states,list(ids.values()),inbound,mark_mask)

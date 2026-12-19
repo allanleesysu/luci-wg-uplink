@@ -8,6 +8,12 @@ The page lists every saved WireGuard interface and any runtime-only WG devices. 
 
 The counterpart is assumed to have one uplink, or to already implement sticky return-path routing. This application controls the local router only. The optional, independently installed receiver service covers a counterpart with multiple uplinks.
 
+## Version 1.4.2
+
+The optional standalone receiver is updated to 1.2.1. It avoids replacing
+unchanged routes each polling cycle while continuing to repair kernel drift
+and preserve fail-closed return paths. See [receiver documentation](receiver/README.md).
+
 ## Features
 
 - Per-peer preferred logical uplink and optional second uplink, with IPv4/IPv6 preference.
